@@ -910,6 +910,90 @@ describe('academic.manage graduating a student', () => {
   });
 });
 
+// A saved allotment names every student and their room, so reading it needs
+// the user directory, and writing it needs the allotment permission.
+describe('saved allotments', () => {
+  const saved = (db, collegeId = COLLEGE_A) =>
+    db.collection('colleges').doc(collegeId).collection('savedAllotments').doc('2025-26');
+  const header = (uid) => ({
+    session: '2025-26',
+    studentCount: 1,
+    hostels: [],
+    savedByUid: uid,
+    savedByName: 'Warden',
+  });
+
+  async function seedSaved(collegeId = COLLEGE_A) {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const ref = saved(ctx.firestore(), collegeId);
+      await ref.set(header('someone'));
+      await ref.collection('hostels').doc('bh1').set({
+        hostelName: 'BH-1',
+        entries: [{ uid: 'student-a', name: 'A', roomId: '101', roomNumber: '101' }],
+      });
+    });
+  }
+
+  it('a warden with allotment.manage and users.view can save one', async () => {
+    await seed(COLLEGE_A, { wardenRole: ['allotment.manage', 'users.view'] });
+    await seedUser(COLLEGE_A, 'warden-a', 'warden');
+    const db = asUser('warden-a');
+
+    const batch = db.batch();
+    batch.set(saved(db), header('warden-a'));
+    batch.set(saved(db).collection('hostels').doc('bh1'), { hostelName: 'BH-1', entries: [] });
+    await assertSucceeds(batch.commit());
+  });
+
+  it('cannot be saved in someone else\'s name', async () => {
+    await seed(COLLEGE_A, { wardenRole: ['allotment.manage', 'users.view'] });
+    await seedUser(COLLEGE_A, 'warden-a', 'warden');
+    await assertFails(saved(asUser('warden-a')).set(header('someone-else')));
+  });
+
+  it('allotment.manage without users.view can neither save nor read one', async () => {
+    await seed(COLLEGE_A, { wardenRole: ['allotment.manage', 'hostels.view'] });
+    await seedUser(COLLEGE_A, 'bhs-a', 'warden');
+    await seedSaved();
+    const db = asUser('bhs-a');
+
+    await assertFails(saved(db).set(header('bhs-a')));
+    await assertFails(saved(db).get());
+    await assertFails(saved(db).collection('hostels').get());
+  });
+
+  it('hostels.manage with users.view can read but not write', async () => {
+    await seed(COLLEGE_A, { wardenRole: ['hostels.manage', 'users.view'] });
+    await seedUser(COLLEGE_A, 'caretaker-a', 'warden');
+    await seedSaved();
+    const db = asUser('caretaker-a');
+
+    await assertSucceeds(saved(db).get());
+    await assertSucceeds(saved(db).collection('hostels').get());
+    await assertFails(saved(db).set(header('caretaker-a')));
+    await assertFails(saved(db).collection('hostels').doc('bh1').delete());
+  });
+
+  it('a student cannot read one', async () => {
+    await seed(COLLEGE_A);
+    await seedUser(COLLEGE_A, 'student-a', 'student');
+    await seedSaved();
+    const db = asUser('student-a');
+
+    await assertFails(saved(db).get());
+    await assertFails(saved(db).collection('hostels').get());
+  });
+
+  it('another college cannot read one', async () => {
+    await seed(COLLEGE_A);
+    await seed(COLLEGE_B, { wardenRole: ['allotment.manage', 'users.view'] });
+    await seedUser(COLLEGE_B, 'warden-b', 'warden');
+    await seedSaved(COLLEGE_A);
+
+    await assertFails(saved(asUser('warden-b')).get());
+  });
+});
+
 // ID photos exist to catch impersonation, so who can SET one is the part that
 // matters: a student choosing their own face for their record defeats it.
 describe('ID photos', () => {

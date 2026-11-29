@@ -83,6 +83,25 @@ class Session {
       (can(Perm.usersEdit) || can(Perm.allotmentManage)) &&
       (can(Perm.academicManage) || can(Perm.allotmentManage));
 
+  /// Seeing saved room allotments. They name students, so this needs the
+  /// user directory as well as a hostel job.
+  bool get canViewSavedAllotments =>
+      can(Perm.usersView) &&
+      (can(Perm.allotmentManage) || can(Perm.hostelsManage));
+
+  /// Saving the current allotment, or giving a saved one again.
+  bool get canManageSavedAllotments =>
+      can(Perm.usersView) && can(Perm.allotmentManage);
+
+  /// Exporting the student sheet. Year comes from the session's enrollment
+  /// records, so a role that can't read those is not offered an export that
+  /// would quietly carry stale years.
+  bool get canExportStudents =>
+      can(Perm.usersView) &&
+      (can(Perm.academicView) ||
+          can(Perm.academicManage) ||
+          can(Perm.allotmentManage));
+
   /// A user with no role assigned yet gets a friendly holding screen instead
   /// of an empty dashboard.
   bool get hasNoAccess =>

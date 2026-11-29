@@ -78,6 +78,8 @@ colleges/{collegeId}
   ├── fines/{fineId}          feeRecords/{id}   mess fees
   ├── notices/  officeOrders/  auditLog/
   ├── settings/config         one fixed doc id — the whole workspace config
+  ├── savedAllotments/{session}  saved "who is in which room", one per session
+  │     └── hostels/{hostelId}   that hostel's beds: entries[] {uid, regNo, roomId}
   ├── photos/{uid}            ID photo, base64 JPEG (~40 KB) — never on users/
   └── mess/menu, mess/config  same single-doc pattern
 
@@ -108,6 +110,26 @@ pay the same, and a student can be named on an order with no fine at all. An
 order fining nobody is a warning or suspension and writes no fine documents.
 Each fined student still gets their own `fines/{id}`, so each is settled,
 waived and counted independently.
+
+**A saved allotment is a copy, not a link.** Hostels & Rooms → "Save
+allotment" copies every allotted student's room into `savedAllotments`, and
+"Saved allotments → Allot these rooms again" gives each still-current student
+that room back, one `AllotmentService.allot` transaction per bed. It exists
+because promotion vacates shared rooms *and* clears the old session's
+enrollment room fields, so the enrollments cannot be relied on to remember
+who was where. The restore never moves anyone who already has a room, skips
+graduates (their bed stays free), matches a re-imported student by
+registration number, and by default gives the saved room even when this
+year's seating policy says another type — the dialog flags those and offers a
+switch to skip them. `SavedAllotmentService.planRestore` is pure and tested in
+`test/saved_allotment_restore_test.dart`.
+
+**Export CSV writes the import sheet back out.** User Management → "Export
+CSV" uses `kExportColumns` (the college sheet's own column order). Year and
+semester come from the live session's enrollment, not `AppUser.year`, which
+promotion never updates; hostel is written as its code. The file must import
+back unchanged — `test/student_export_test.dart` round-trips it through
+`analyseImport`. If you add an import column, add it to the export too.
 
 **A role is staff or resident, and it is decided by permissions, not name.**
 `Perm.isResident` returns true only when a role holds nothing reaching beyond

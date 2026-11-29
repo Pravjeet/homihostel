@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/hostel_codes.dart';
 import '../../core/identity.dart';
 import '../../core/permissions.dart';
 import '../../core/session.dart';
@@ -7,10 +8,14 @@ import '../../core/theme.dart';
 import '../../models/app_role.dart';
 import '../../models/app_user.dart';
 import '../../models/college_settings.dart';
+import '../../models/enrollment.dart';
 import '../../models/hostel.dart';
 import '../../services/auth_service.dart';
 import '../../services/data_service.dart';
+import '../../services/enrollment_service.dart';
 import '../../services/hostel_service.dart';
+import '../../services/student_export.dart';
+import '../../utils/file_download.dart';
 import '../../widgets/hostel_picker_chips.dart';
 import 'bulk_delete_users_dialog.dart';
 import 'import_students_dialog.dart';
@@ -196,10 +201,43 @@ class _UsersPageState extends State<UsersPage> {
                             'Users  (${all.length})',
                             trailing:
                                 (session.can(Perm.usersCreate) ||
-                                    session.can(Perm.usersDelete))
+                                    session.can(Perm.usersDelete) ||
+                                    session.canExportStudents)
                                 ? Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
+                                      if (session.canExportStudents) ...[
+                                        OutlinedButton.icon(
+                                          onPressed: _exporting
+                                              ? null
+                                              : () => _exportCsv(
+                                                  session,
+                                                  all,
+                                                  roles,
+                                                ),
+                                          icon: _exporting
+                                              ? const SizedBox(
+                                                  width: 16,
+                                                  height: 16,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                      ),
+                                                )
+                                              : const Icon(
+                                                  Icons.download_rounded,
+                                                  size: 18,
+                                                ),
+                                          label: const Text('Export CSV'),
+                                          style: OutlinedButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                              vertical: 14,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                      ],
                                       if (session.can(Perm.usersDelete)) ...[
                                         _BulkDeleteButton(
                                           // Anything the current filter is
@@ -539,6 +577,89 @@ class _UsersPageState extends State<UsersPage> {
 
     if (done == true) {
       messenger.showSnackBar(const SnackBar(content: Text('Users deleted')));
+    }
+  }
+
+  bool _exporting = false;
+
+  /// Writes every current student out as a CSV in the import sheet's columns,
+  /// with today's details: this session's year, and the hostel and room they
+  /// are in now.
+  Future<void> _exportCsv(
+    Session session,
+    List<AppUser> all,
+    List<AppRole> roles,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final collegeId = session.user.collegeId;
+    final live = session.settings.session.current;
+    final roleById = {for (final r in roles) r.id: r};
+    final students = currentStudents(
+      all,
+      isResidentRole: (id) {
+        final role = roleById[id];
+        return role != null &&
+            !role.isSystem &&
+            Perm.isResident(role.permissions);
+      },
+    );
+    if (students.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('There are no current students to export.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _exporting = true);
+    try {
+      // Year lives on this session's records, which promotion moves on.
+      final roll = live == null
+          ? const <Enrollment>[]
+          : await EnrollmentService.instance
+                .watchRoster(collegeId, live)
+                .first
+                .timeout(const Duration(seconds: 90));
+      final byUid = {for (final e in roll) e.uid: e};
+      final labelById = {for (final h in _hostels) h.id: h.label};
+
+      final csv = buildStudentCsv(
+        students,
+        enrollmentByUid: byUid,
+        hostelLabel: (id, name) =>
+            labelById[id] ?? HostelCodes.of(name, id: id) ?? name,
+      );
+      final saved = await saveDownload(
+        fileName: exportFileName(session: live),
+        bytes: csvBytes(csv),
+        extension: 'csv',
+      );
+      if (!saved) return;
+
+      final noRecord = students.where((u) => !byUid.containsKey(u.uid)).length;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Exported ${students.length} students.'
+            '${live == null
+                ? ' No current session is set, so years are as '
+                      'on each profile.'
+                : noRecord == 0
+                ? ''
+                : ' $noRecord had no $live record, so their year is as '
+                      'on their profile.'}',
+          ),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Export failed: ${AuthService.describeError(e)}'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 

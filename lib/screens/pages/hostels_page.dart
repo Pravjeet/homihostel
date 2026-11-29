@@ -4,14 +4,18 @@ import '../../core/permissions.dart';
 import '../../core/session.dart';
 import '../../core/theme.dart';
 import '../../models/hostel.dart';
+import '../../models/saved_allotment.dart';
+import '../../services/allotment_service.dart' show AllotmentFailure;
 import '../../services/auth_service.dart';
 import '../../services/data_service.dart';
 import '../../services/enrollment_service.dart';
 import '../../services/hostel_service.dart';
+import '../../services/saved_allotment_service.dart';
 import '../dashboard_shell.dart' show HistoryBanner;
 import '../../widgets/selectable_chips.dart';
 import 'hostel_detail_view.dart';
 import 'hostel_editor_dialog.dart';
+import 'saved_allotments_dialog.dart';
 
 /// Hostels & Rooms.
 ///
@@ -181,7 +185,8 @@ class _HostelsPageState extends State<HostelsPage> {
     // edit made while the screen happened to be dressed in 2025-26's numbers.
     // Every mutating control on this page is disabled for exactly that
     // reason whenever the lens is pointed at the past.
-    final canMutate = session.can(Perm.hostelsManage) && !session.isViewingHistory;
+    final canMutate =
+        session.can(Perm.hostelsManage) && !session.isViewingHistory;
     // Emptying writes students and academic records too, not just rooms —
     // so it needs more than hostels.manage to finish rather than half-run.
     final canEmpty = session.canEmptyAllRooms && !session.isViewingHistory;
@@ -273,6 +278,34 @@ class _HostelsPageState extends State<HostelsPage> {
                   ],
                 ),
               ],
+              if (hostels.isNotEmpty && session.canViewSavedAllotments) ...[
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (session.canManageSavedAllotments)
+                      OutlinedButton.icon(
+                        // Saving copies today's rooms, so it belongs to the
+                        // live year like every other write on this page.
+                        onPressed: session.isViewingHistory
+                            ? null
+                            : () => _saveAllotment(session),
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: Text(
+                          'Save ${session.settings.session.current ?? 'current'} '
+                          'allotment',
+                        ),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: () => _openSaved(session, hostels),
+                      icon: const Icon(Icons.bookmarks_outlined, size: 18),
+                      label: const Text('Saved allotments'),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -335,6 +368,107 @@ class _HostelsPageState extends State<HostelsPage> {
       context: context,
       builder: (_) => HostelEditorDialog(collegeId: collegeId, hostel: hostel),
     );
+  }
+
+  /// Keeps a copy of who is in which room right now, under the live session.
+  Future<void> _saveAllotment(Session session) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final collegeId = session.user.collegeId;
+    final live = session.settings.session.current;
+    if (live == null) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Set the current session under System Settings first — the '
+            'allotment is saved under it.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    SavedAllotment? existing;
+    try {
+      existing = await SavedAllotmentService.instance.find(collegeId, live);
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(AuthService.describeError(e))),
+      );
+      return;
+    }
+    if (!mounted) return;
+
+    final when = existing?.savedAt;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Save the $live allotment?'),
+        content: SizedBox(
+          width: 460,
+          child: Text(
+            'Keeps a copy of every student who has a room right now and '
+            'which room it is. After promotion, open Saved allotments and '
+            'choose "Allot these rooms again" to give the same rooms back to '
+            'everyone still at the college.\n\n'
+            '${existing == null ? 'Nobody\'s room changes.' : 'This replaces the copy saved '
+                      '${when == null ? '' : 'on ${when.day}/${when.month}/${when.year} '}'
+                      'with ${existing.studentCount} students. Nobody\'s room changes.'}',
+            style: const TextStyle(height: 1.45),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(existing == null ? 'Save' : 'Replace'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Saving the allotment…')),
+    );
+    try {
+      final n = await SavedAllotmentService.instance.save(
+        collegeId: collegeId,
+        session: live,
+        actor: session.user,
+      );
+      messenger.showSnackBar(
+        SnackBar(content: Text('Saved the $live allotment: $n students')),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            e is AllotmentFailure ? e.message : AuthService.describeError(e),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openSaved(Session session, List<Hostel> hostels) async {
+    final changed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => SavedAllotmentsDialog(
+        collegeId: session.user.collegeId,
+        actor: session.user,
+        liveSession: session.settings.session.current,
+        settings: session.settings,
+        hostels: hostels,
+        canRestore:
+            session.canManageSavedAllotments && !session.isViewingHistory,
+      ),
+    );
+    // The head-counts are a snapshot from when the page opened.
+    if (changed == true && mounted) setState(() => _heads = null);
   }
 
   Future<void> _emptyAllRooms(String collegeId) async {
@@ -452,7 +586,9 @@ class _HostelsPageState extends State<HostelsPage> {
     );
     try {
       await HostelService.instance.deleteHostel(collegeId, hostel.id);
-      messenger.showSnackBar(SnackBar(content: Text('${hostel.label} deleted')));
+      messenger.showSnackBar(
+        SnackBar(content: Text('${hostel.label} deleted')),
+      );
     } catch (e) {
       messenger.showSnackBar(
         SnackBar(content: Text(AuthService.describeError(e))),

@@ -656,6 +656,46 @@ service cloud.firestore {
       allow delete: if sameCollege(collegeId) && isSuperAdmin();
     }
 
+    // ---------------- saved allotments ----------------
+    //
+    // A copy of who was in which room, saved by the office so the same rooms
+    // can be given again in a later session. One header per session plus one
+    // document per hostel under it.
+    //
+    // Reading names every student and their room, so it needs the user
+    // directory as well as a hostel job — the same pairing the enrollment
+    // roster asks of allotment.manage. Writing needs allotment.manage: saving
+    // is an allotment record, and re-saving replaces (deletes) the old
+    // hostel documents. Giving rooms again goes through the normal room,
+    // user and enrollment rules one bed at a time, so nothing here widens
+    // who can allot.
+
+    function canReadSavedAllotments() {
+      return hasPerm('users.view') && (
+        hasPerm('allotment.manage') || hasPerm('hostels.manage')
+      );
+    }
+
+    function canWriteSavedAllotments() {
+      return hasPerm('users.view') && hasPerm('allotment.manage');
+    }
+
+    match /colleges/{collegeId}/savedAllotments/{savedId} {
+      allow read: if sameCollege(collegeId) && canReadSavedAllotments();
+
+      allow create, update: if sameCollege(collegeId)
+                            && canWriteSavedAllotments()
+                            && request.resource.data.savedByUid
+                               == request.auth.uid;
+
+      allow delete: if sameCollege(collegeId) && canWriteSavedAllotments();
+
+      match /hostels/{hostelId} {
+        allow read: if sameCollege(collegeId) && canReadSavedAllotments();
+        allow write: if sameCollege(collegeId) && canWriteSavedAllotments();
+      }
+    }
+
     // ---------------- future modules ----------------
     // Every module you add lives under its college and gates on its own
     // permission string. Follow the pattern above:
